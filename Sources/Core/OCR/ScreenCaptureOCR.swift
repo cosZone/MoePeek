@@ -1,116 +1,103 @@
-import AppKit
-import Vision
-import os
+import Foundation
+import ImageIO
 
 enum ScreenCaptureOCR {
-    /// Atomically claim a one-shot flag. Returns `true` on first call, `false` thereafter.
-    private static func claimOnce(_ lock: OSAllocatedUnfairLock<Bool>) -> Bool {
-        lock.withLock { val in
-            if val { return false }
-            val = true
-            return true
-        }
-    }
-    /// Launch interactive screen capture, OCR the captured image, and return recognized text.
+    /// Capture a screen region, then run one accurate Vision request in the app process.
     static func captureAndRecognize() async throws -> String {
-        // Generate a unique temp file path to avoid concurrency conflicts
-        let tmpURL = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("moepeek_ocr_\(UUID().uuidString).png")
-        defer { try? FileManager.default.removeItem(at: tmpURL) }
+        try Task.checkCancellation()
+        try await OCRWarmupCoordinator.requireReady()
 
-        // Run screencapture -i <tmpPath> (interactive selection → temp file, clipboard untouched)
+        let imageURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("moepeek_ocr_\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: imageURL) }
+
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        process.arguments = ["-i", tmpURL.path]
+        process.arguments = ["-i", imageURL.path]
 
+        let status = try await runCaptureProcess(process)
+        guard status == 0, FileManager.default.fileExists(atPath: imageURL.path) else {
+            throw OCRError.captureCancelled
+        }
+        guard let source = CGImageSourceCreateWithURL(imageURL as CFURL, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            throw OCRError.captureReadFailed
+        }
+
+        return try await recognize {
+            try await AppleOCREngine.recognizeText(in: image)
+        }
+    }
+
+    /// Wait for the child to exit before releasing its capture file, even on cancellation.
+    static func runCaptureProcess(
+        _ process: Process,
+        launch: @Sendable (Process) throws -> Void = { try $0.run() }
+    ) async throws -> Int32 {
+        try Task.checkCancellation()
         let status = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int32, Error>) in
-                let resumed = OSAllocatedUnfairLock(initialState: false)
-
-                process.terminationHandler = { proc in
-                    guard claimOnce(resumed) else { return }
-                    continuation.resume(returning: proc.terminationStatus)
+                let gate = ProcessContinuationGate()
+                process.terminationHandler = { child in
+                    guard gate.claimOnce() else { return }
+                    child.terminationHandler = nil
+                    continuation.resume(returning: child.terminationStatus)
                 }
                 do {
-                    try process.run()
+                    guard !Task.isCancelled else {
+                        guard gate.claimOnce() else { return }
+                        process.terminationHandler = nil
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+                    try launch(process)
+                    if Task.isCancelled, process.isRunning {
+                        process.terminate()
+                    }
                 } catch {
-                    guard claimOnce(resumed) else { return }
+                    guard gate.claimOnce() else { return }
                     process.terminationHandler = nil
-                    continuation.resume(throwing: error)
+                    continuation.resume(throwing: Task.isCancelled ? CancellationError() : error)
                 }
             }
         } onCancel: {
-            process.terminate()
-        }
-
-        guard status == 0 else {
-            throw OCRError.captureCancelled
-        }
-
-        // Read image from temp file and perform OCR inside autoreleasepool
-        // to ensure large screenshot images are freed promptly.
-        let cgImage: CGImage = try autoreleasepool {
-            guard let image = NSImage(contentsOf: tmpURL),
-                  let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
-            else {
-                throw OCRError.captureReadFailed
+            // terminate() raises an Objective-C exception before the first run().
+            // A cancellation during launch is handled by the check after run().
+            if process.isRunning {
+                process.terminate()
             }
-            return cg
         }
 
-        return try await recognizeText(in: cgImage)
+        try Task.checkCancellation()
+        return status
     }
 
-    private static func recognizeText(in image: CGImage) async throws -> String {
-        try await withCheckedThrowingContinuation { continuation in
-            let resumed = OSAllocatedUnfairLock(initialState: false)
-
-            let request = VNRecognizeTextRequest { request, error in
-                guard claimOnce(resumed) else { return }
-
-                if let error {
-                    continuation.resume(throwing: error)
-                    return
-                }
-
-                let observations = request.results as? [VNRecognizedTextObservation] ?? []
-                let text = observations
-                    .compactMap { $0.topCandidates(1).first?.string }
-                    .joined(separator: "\n")
-
-                if text.isEmpty {
-                    continuation.resume(throwing: OCRError.noTextRecognized)
-                } else {
-                    continuation.resume(returning: text)
-                }
-            }
-
-            request.recognitionLevel = .accurate
-            request.automaticallyDetectsLanguage = true
-            request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US", "ja-JP", "ko-KR"]
-            request.usesLanguageCorrection = true
-
-            let handler = VNImageRequestHandler(cgImage: image, options: [:])
-            do {
-                try handler.perform([request])
-            } catch {
-                guard claimOnce(resumed) else { return }
-                continuation.resume(throwing: error)
-            }
+    static func recognize(accurate: () async throws -> String) async throws -> String {
+        try Task.checkCancellation()
+        let text = try await accurate()
+        try Task.checkCancellation()
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw OCRError.noTextRecognized
         }
+        return text
     }
 }
 
 enum OCRError: LocalizedError {
     case captureCancelled
     case captureReadFailed
+    case engineWarmingUp
     case noTextRecognized
+    case warmupImageCreationFailed
 
     var errorDescription: String? {
         switch self {
         case .captureCancelled:  String(localized: "Screen capture was cancelled")
         case .captureReadFailed: String(localized: "Failed to read the captured image")
+        case .engineWarmingUp:   String(localized: "OCR is still initializing. Please try again shortly.")
         case .noTextRecognized:  String(localized: "No text was recognized in the captured image")
+        case .warmupImageCreationFailed:
+            String(localized: "Could not create the OCR warmup image")
         }
     }
 }
