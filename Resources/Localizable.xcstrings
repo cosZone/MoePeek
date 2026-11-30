@@ -1286,6 +1286,66 @@
         }
       }
     },
+    "Google Translate denied the request. Check the service configuration or try later." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Google 翻译拒绝了请求，请检查服务配置或稍后重试。"
+          }
+        }
+      }
+    },
+    "Google Translate is temporarily rate-limited. Try again later." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Google 翻译暂时被限流，请稍后重试。"
+          }
+        }
+      }
+    },
+    "Google Translate is temporarily unavailable. Try again later." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Google 翻译暂时不可用，请稍后重试。"
+          }
+        }
+      }
+    },
+    "Google Translate rejected the request." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Google 翻译拒绝了该请求。"
+          }
+        }
+      }
+    },
+    "Google Translate request failed." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Google 翻译请求失败。"
+          }
+        }
+      }
+    },
+    "Google Translate returned a verification page. Try again later." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Google 翻译返回了验证页面，请稍后重试。"
+          }
+        }
+      }
+    },
     "Get a free API key at deepl.com" : {
       "extractionState" : "stale",
       "localizations" : {
