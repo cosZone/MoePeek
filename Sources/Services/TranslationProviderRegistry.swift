@@ -189,6 +189,15 @@ final class TranslationProviderRegistry {
                     "X-Title": "MoePeek",
                 ]
             ),
+            OpenAICompatibleProvider(
+                id: "aimlapi",
+                displayName: "AI/ML API",
+                iconSystemName: "network",
+                iconAssetName: "AIMLAPI",
+                defaultBaseURL: "https://api.aimlapi.com/v1",
+                defaultModel: "openai/gpt-4o-mini",
+                guideURL: "https://aimlapi.com/app/keys"
+            ),
             AnthropicProvider(),
             OllamaProvider(),
             LMStudioProvider(),
