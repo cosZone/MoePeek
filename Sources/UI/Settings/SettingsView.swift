@@ -49,8 +49,8 @@ struct SettingsView: View {
         }
         .frame(
             minWidth: SettingsWindowController.minimumSize.width,
-            minHeight: SettingsWindowController.minimumSize.height,
             maxWidth: .infinity,
+            minHeight: SettingsWindowController.minimumSize.height,
             maxHeight: .infinity
         )
     }
