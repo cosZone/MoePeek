@@ -8,6 +8,9 @@ public enum AppleOCREngine: Sendable {
     fileprivate static let logger = Logger(subsystem: "com.nahida.MoePeek", category: "OCR")
     private static let recognitionSlot = RecognitionSlot()
     private static let recognizer = VisionTextRecognizer()
+    private static let hasWarmed = OSAllocatedUnfairLock(initialState: false)
+    private static let coldStartTimeout: TimeInterval = 60
+    private static let warmTimeout: TimeInterval = 20
 
     public enum RecognitionError: LocalizedError, Sendable {
         case timeout
@@ -31,27 +34,29 @@ public enum AppleOCREngine: Sendable {
 
     public static func recognizeText(
         in image: CGImage,
-        timeout: TimeInterval = 20
+        timeout: TimeInterval? = nil
     ) async throws -> String {
         try Task.checkCancellation()
         guard recognitionSlot.claim() else {
             throw RecognitionError.alreadyInProgress
         }
         let lease = RecognitionLease(slot: recognitionSlot)
+        let effectiveTimeout = timeout ?? (hasWarmed.withLock { $0 } ? warmTimeout : coldStartTimeout)
 
         let started = Date()
         logger.info("Starting Apple OCR (\(image.width)x\(image.height) px)")
         let observations: [RecognizedLine]
         do {
-            observations = try await Task<Never, Never>.withTimeout(seconds: timeout) {
+            observations = try await Task<Never, Never>.withTimeout(seconds: effectiveTimeout) {
                 guard lease.markStarted() else { throw CancellationError() }
                 defer { lease.release() }
                 return try await performVisionOCR(on: image)
             }
             try Task.checkCancellation()
+            hasWarmed.withLock { $0 = true }
         } catch is TaskTimeoutError {
             lease.releaseIfNotStarted()
-            logger.error("Apple OCR timed out after \(timeout, privacy: .public) seconds")
+            logger.error("Apple OCR timed out after \(effectiveTimeout, privacy: .public) seconds")
             throw RecognitionError.timeout
         } catch is CancellationError {
             lease.releaseIfNotStarted()

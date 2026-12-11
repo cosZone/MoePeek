@@ -5,7 +5,6 @@ enum ScreenCaptureOCR {
     /// Capture a screen region, then run one accurate Vision request in the app process.
     static func captureAndRecognize() async throws -> String {
         try Task.checkCancellation()
-        try await OCRWarmupCoordinator.requireReady()
 
         let imageURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("moepeek_ocr_\(UUID().uuidString).png")
@@ -86,18 +85,13 @@ enum ScreenCaptureOCR {
 enum OCRError: LocalizedError {
     case captureCancelled
     case captureReadFailed
-    case engineWarmingUp
     case noTextRecognized
-    case warmupImageCreationFailed
 
     var errorDescription: String? {
         switch self {
         case .captureCancelled:  String(localized: "Screen capture was cancelled")
         case .captureReadFailed: String(localized: "Failed to read the captured image")
-        case .engineWarmingUp:   String(localized: "OCR is still initializing. Please try again shortly.")
         case .noTextRecognized:  String(localized: "No text was recognized in the captured image")
-        case .warmupImageCreationFailed:
-            String(localized: "Could not create the OCR warmup image")
         }
     }
 }

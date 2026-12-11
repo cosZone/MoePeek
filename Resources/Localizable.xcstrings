@@ -1889,16 +1889,6 @@
         }
       }
     },
-    "OCR is still initializing. Please try again shortly." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "OCR 正在初始化，请稍后重试。"
-          }
-        }
-      }
-    },
     "Text recognition is still in progress" : {
       "localizations" : {
         "zh-Hans" : {

@@ -96,7 +96,6 @@ struct GeneralSettingsView: View {
                             NSApp.activate()
                         }
                     }
-
             }
 
             Section("Menu Bar Icon") {

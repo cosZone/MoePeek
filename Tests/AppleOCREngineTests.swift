@@ -6,21 +6,12 @@ import Testing
 
 @Suite(.timeLimit(.minutes(5)))
 struct AppleOCREngineTests {
-    @Test @MainActor func accurateVisionReusesTheWarmedProcess() async throws {
-        OCRWarmupCoordinator.warmUpIfNeeded()
-        let deadline = ContinuousClock.now + .seconds(150)
-        while !OCRWarmupCoordinator.isReady, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(100))
-        }
-        try #require(OCRWarmupCoordinator.isReady)
-
-        // Change both image size and content to catch stale model resources and
-        // accidentally returning the preceding request's observations.
-        // A mixed-script warmup does not guarantee that Vision loads Korean.
-        // Budget its first use for cold initialization, then check warmed reuse
-        // with the same 20-second limit as other captures.
+    @Test func accurateVisionInitializesLazilyAndReusesSession() async throws {
+        // First recognition initializes Vision lazily (budgeted for cold start);
+        // subsequent recognitions vary image size and content to catch stale model
+        // resources and accidentally returning the preceding request's observations.
         for (width, height, marker, script, timeout) in [
-            (140, 66, "234", "文字识别测试", 20.0),
+            (140, 66, "234", "文字识别测试", 120.0),
             (530, 112, "123", "文字识别测试", 20.0),
             (1718, 204, "456", "文字识别测试", 20.0),
             (960, 240, "789", "日本語の認識", 20.0),
