@@ -25,6 +25,19 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         self.updaterController = updaterController
     }
 
+    static let defaultSize = NSSize(width: 720, height: 640)
+    static let minimumSize = NSSize(width: 720, height: 420)
+    static let windowStyleMask: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
+
+    static func initialWindowSize(for visibleFrame: NSRect?) -> NSSize {
+        guard let visibleFrame else { return defaultSize }
+        let maxHeight = max(minimumSize.height, visibleFrame.height - 64)
+        return NSSize(
+            width: min(defaultSize.width, max(minimumSize.width, visibleFrame.width - 40)),
+            height: min(defaultSize.height, maxHeight)
+        )
+    }
+
     func showWindow() {
         if let window, window.isVisible {
             NSApp.activate(ignoringOtherApps: true)
@@ -39,16 +52,17 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             updaterController: updaterController
         )
         let hostingView = NSHostingView(rootView: settingsView)
+        let initialSize = Self.initialWindowSize(for: NSScreen.main?.visibleFrame)
 
         let window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: NSSize(width: 720, height: 680)),
-            styleMask: [.titled, .closable],
+            contentRect: NSRect(origin: .zero, size: initialSize),
+            styleMask: Self.windowStyleMask,
             backing: .buffered,
             defer: false
         )
         window.title = "MoePeek \(String(localized: "Settings"))"
         window.contentView = hostingView
-        window.contentMinSize = NSSize(width: 720, height: 420)
+        window.contentMinSize = Self.minimumSize
         window.center()
         window.isReleasedWhenClosed = false
         window.delegate = self
