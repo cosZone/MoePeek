@@ -36,7 +36,14 @@ let project = Project(
                     ],
                 ],
             ]),
-            sources: ["Sources/**"],
+            sources: [
+                "Sources/App/**",
+                "Sources/Core/**",
+                "Sources/OCRShared/**",
+                "Sources/Services/**",
+                "Sources/UI/**",
+                "Sources/Utilities/**",
+            ],
             resources: ["Resources/**"],
             entitlements: .file(path: "Entitlements/MoePeek.entitlements"),
             dependencies: [

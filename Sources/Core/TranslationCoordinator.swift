@@ -59,7 +59,7 @@ final class TranslationCoordinator {
     let registry: TranslationProviderRegistry
     private let permissionManager: any PermissionChecking
     private let grabSelection: @MainActor () async -> RichSourceDocument?
-    private let captureOCR: @MainActor () async throws -> String
+    private let captureOCR: @Sendable () async throws -> String
     private let resolveSmart: @MainActor () async -> SmartTranslationResult
     private let ocrPasteboard: NSPasteboard
     /// Invalidates capture actions that are still awaiting a result when a newer session starts.
@@ -71,7 +71,7 @@ final class TranslationCoordinator {
         permissionManager: any PermissionChecking,
         registry: TranslationProviderRegistry,
         grabSelection: @escaping @MainActor () async -> RichSourceDocument? = TextSelectionManager.grabSelectedDocument,
-        captureOCR: @escaping @MainActor () async throws -> String = ScreenCaptureOCR.captureAndRecognize,
+        captureOCR: @escaping @Sendable () async throws -> String = { try await ScreenCaptureOCR.captureAndRecognize() },
         resolveSmart: @escaping @MainActor () async -> SmartTranslationResult = { await SmartTranslationResolver.resolve() },
         ocrPasteboard: NSPasteboard = .general
     ) {
@@ -142,6 +142,7 @@ final class TranslationCoordinator {
     /// Triggered by OCR shortcut: screen capture → OCR → translate.
     @discardableResult
     func ocrAndTranslate() async -> ActionOutcome {
+        guard !Task.isCancelled else { return .preserve }
         let requestToken = beginAction()
         guard permissionManager.isScreenRecordingGranted else {
             phase = .active
@@ -162,7 +163,7 @@ final class TranslationCoordinator {
         } catch is CancellationError {
             return .preserve
         } catch {
-            guard requestToken == actionToken else { return .preserve }
+            guard !Task.isCancelled, requestToken == actionToken else { return .preserve }
             phase = .active
             sourceText = ""
             globalError = String(localized: "OCR failed: \(error.localizedDescription)")
@@ -170,24 +171,23 @@ final class TranslationCoordinator {
         }
     }
 
-    /// How a silent-OCR attempt ended: toast on success, panel on failure, nothing on cancel.
+    /// How a silent-OCR attempt ended: success/failure carries a toast message, nothing on cancel.
     enum SilentOCROutcome: Sendable, Equatable {
         case copied
         case cancelled
-        case failed
+        case failed(message: String)
     }
 
     /// Triggered by the silent-OCR shortcut: screen capture → OCR → clipboard. No popup.
-    /// Success stays silent apart from the caller's toast; failures surface the panel with
-    /// the error so a dead-looking shortcut is never left unexplained.
+    /// The caller presents both success and failure as a transient toast.
     @discardableResult
     func ocrToClipboard() async -> SilentOCROutcome {
+        guard !Task.isCancelled else { return .cancelled }
         let requestToken = beginAction()
         guard permissionManager.isScreenRecordingGranted else {
-            phase = .active
-            sourceText = ""
-            globalError = String(localized: "Screen recording permission not granted. Open Settings to enable it.")
-            return .failed
+            return .failed(
+                message: String(localized: "Screen recording permission not granted. Open Settings to enable it.")
+            )
         }
 
         do {
@@ -209,11 +209,8 @@ final class TranslationCoordinator {
         } catch is CancellationError {
             return .cancelled
         } catch {
-            guard requestToken == actionToken else { return .cancelled }
-            phase = .active
-            sourceText = ""
-            globalError = String(localized: "OCR failed: \(error.localizedDescription)")
-            return .failed
+            guard !Task.isCancelled, requestToken == actionToken else { return .cancelled }
+            return .failed(message: String(localized: "OCR failed: \(error.localizedDescription)"))
         }
     }
 
