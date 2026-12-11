@@ -36,7 +36,14 @@ let project = Project(
                     ],
                 ],
             ]),
-            sources: ["Sources/**"],
+            sources: [
+                "Sources/App/**",
+                "Sources/Core/**",
+                "Sources/OCRShared/**",
+                "Sources/Services/**",
+                "Sources/UI/**",
+                "Sources/Utilities/**",
+            ],
             resources: ["Resources/**"],
             entitlements: .file(path: "Entitlements/MoePeek.entitlements"),
             dependencies: [
@@ -50,8 +57,8 @@ let project = Project(
                     "CODE_SIGN_STYLE": "$(MOEPEEK_CODE_SIGN_STYLE)",
                     "CODE_SIGN_IDENTITY": "$(MOEPEEK_CODE_SIGN_IDENTITY)",
                     "DEVELOPMENT_TEAM": "$(MOEPEEK_DEVELOPMENT_TEAM)",
-                    "MARKETING_VERSION": "0.21.0",
-                    "CURRENT_PROJECT_VERSION": "1",
+                    "MARKETING_VERSION": "0.21.4",
+                    "CURRENT_PROJECT_VERSION": "4",
                 ],
                 configurations: [
                     .debug(name: "Debug", xcconfig: "Configurations/Signing.xcconfig"),

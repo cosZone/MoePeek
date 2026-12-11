@@ -48,6 +48,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // .regular from a previous session, ignoring LSUIElement on relaunch.
         NSApp.setActivationPolicy(Defaults[.showInDock] ? .regular : .accessory)
 
+        // Keep Vision's initialized models in this long-lived process before the
+        // user invokes either OCR shortcut.
+        OCRWarmupCoordinator.warmUpIfNeeded()
         setupShortcuts()
         setupSelectionMonitor()
 
@@ -280,8 +283,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             switch await self.coordinator.ocrToClipboard() {
             case .copied:
                 self.copyToastController.show(message: String(localized: "Copied"))
-            case .failed:
-                self.panelController.showAtCursor()
+            case let .failed(message):
+                self.copyToastController.show(message: message, isError: true)
             case .cancelled:
                 break
             }
