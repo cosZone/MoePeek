@@ -79,10 +79,64 @@ final class OpenAIConnectionManager {
         testResult = nil
         defer { isTestingConnection = false }
 
+        do {
+            let initialResult = try await sendConnectionTest(
+                url: url,
+                apiKey: apiKey,
+                model: model,
+                tokenLimitField: "max_tokens",
+                extraHeaders: extraHeaders
+            )
+            switch initialResult {
+            case .success(let latencyMs):
+                testResult = .success(latencyMs: latencyMs)
+            case .failure(let statusCode, let message)
+                where Self.shouldRetryWithMaxCompletionTokens(statusCode: statusCode, message: message):
+                let retryResult = try await sendConnectionTest(
+                    url: url,
+                    apiKey: apiKey,
+                    model: model,
+                    tokenLimitField: "max_completion_tokens",
+                    extraHeaders: extraHeaders
+                )
+                switch retryResult {
+                case .success(let latencyMs):
+                    testResult = .success(latencyMs: latencyMs)
+                case .failure(_, let retryMessage):
+                    testResult = .failure(message: retryMessage)
+                }
+            case .failure(_, let message):
+                testResult = .failure(message: message)
+            }
+        } catch {
+            testResult = .failure(message: error.localizedDescription)
+        }
+    }
+
+    func clearModels() {
+        fetchedModels = []
+        modelFetchError = nil
+        testResult = nil
+    }
+
+    // MARK: - Private
+
+    private enum ConnectionProbeOutcome {
+        case success(latencyMs: Int)
+        case failure(statusCode: Int?, message: String)
+    }
+
+    private func sendConnectionTest(
+        url: URL,
+        apiKey: String,
+        model: String,
+        tokenLimitField: String,
+        extraHeaders: [String: String]?
+    ) async throws -> ConnectionProbeOutcome {
         let body: [String: Any] = [
             "model": model,
             // Requesty requires at least 16 tokens for some OpenAI models.
-            "max_tokens": 16,
+            tokenLimitField: 16,
             "stream": false,
             "messages": [
                 ["role": "user", "content": "Hi"],
@@ -101,42 +155,35 @@ final class OpenAIConnectionManager {
         do {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         } catch {
-            testResult = .failure(message: String(localized: "Request build failed"))
-            return
+            return .failure(statusCode: nil, message: String(localized: "Request build failed"))
         }
 
         let start = ContinuousClock.now
-        do {
-            let (data, response) = try await session.data(for: request)
-            let ms = Int((ContinuousClock.now - start) / .milliseconds(1))
+        let (data, response) = try await session.data(for: request)
+        let ms = Int((ContinuousClock.now - start) / .milliseconds(1))
 
-            guard let httpResponse = response as? HTTPURLResponse else {
-                testResult = .failure(message: String(localized: "Invalid response"))
-                return
-            }
-            guard httpResponse.statusCode == 200 else {
-                if let decoded = try? JSONDecoder().decode(OpenAIErrorResponse.self, from: data) {
-                    testResult = .failure(message: "HTTP \(httpResponse.statusCode): \(decoded.error.message)")
-                } else {
-                    let bodyText = String(data: data, encoding: .utf8) ?? ""
-                    let preview = String(bodyText.prefix(200))
-                    testResult = .failure(message: "HTTP \(httpResponse.statusCode): \(preview)")
-                }
-                return
-            }
-            testResult = .success(latencyMs: ms)
-        } catch {
-            testResult = .failure(message: error.localizedDescription)
+        guard let httpResponse = response as? HTTPURLResponse else {
+            return .failure(statusCode: nil, message: String(localized: "Invalid response"))
         }
+        guard httpResponse.statusCode == 200 else {
+            let message: String
+            if let decoded = try? JSONDecoder().decode(OpenAIErrorResponse.self, from: data) {
+                message = "HTTP \(httpResponse.statusCode): \(decoded.error.message)"
+            } else {
+                let bodyText = String(data: data, encoding: .utf8) ?? ""
+                let preview = String(bodyText.prefix(200))
+                message = "HTTP \(httpResponse.statusCode): \(preview)"
+            }
+            return .failure(statusCode: httpResponse.statusCode, message: message)
+        }
+        return .success(latencyMs: ms)
     }
 
-    func clearModels() {
-        fetchedModels = []
-        modelFetchError = nil
-        testResult = nil
+    static func shouldRetryWithMaxCompletionTokens(statusCode: Int?, message: String) -> Bool {
+        guard statusCode == 400 else { return false }
+        let normalized = message.lowercased()
+        return normalized.contains("max_tokens") && normalized.contains("max_completion_tokens")
     }
-
-    // MARK: - Private
 
     private func validatedURL(base: String, path: String, apiKey: String) -> URL? {
         let trimmed = base.trimmingCharacters(in: .init(charactersIn: "/"))
