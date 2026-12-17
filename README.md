@@ -46,6 +46,7 @@
 | | | 智谱 GLM | |
 | | | Ollama (local) | |
 | | | LM Studio (local) | |
+| | | Rapid-MLX (local) | |
 
 **And More**
 

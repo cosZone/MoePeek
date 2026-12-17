@@ -2,23 +2,53 @@ import Defaults
 import Foundation
 import SwiftUI
 
-/// LM Studio local LLM provider. Uses OpenAI-compatible API endpoints
-/// (default: http://localhost:1234/v1). No API key required.
+/// Local LLM server with an OpenAI-compatible API and no API key: LM Studio
+/// (default: http://localhost:1234/v1), or another local server such as Rapid-MLX
+/// (default: http://localhost:8000/v1) via `LMStudioProvider.rapidMLX`.
 struct LMStudioProvider: ParallelModelProvider {
-    let id = "lmstudio"
-    let displayName = "LM Studio"
+    let id: String
+    let displayName: String
     let iconSystemName = "cpu"
-    let iconAssetName: String? = "LMStudio"
+    let iconAssetName: String?
     let category: ProviderCategory = .llm
     let supportsStreaming = true
     let isAvailable = true
 
-    let baseURLKey = Defaults.Key<String>("provider_lmstudio_baseURL", default: "http://localhost:1234/v1")
-    let modelKey = Defaults.Key<String>("provider_lmstudio_model", default: "")
-    let enabledModelsKey = Defaults.Key<Set<String>>("provider_lmstudio_enabledModels", default: [])
-    let systemPromptKey = Defaults.Key<String>(
-        "provider_lmstudio_systemPrompt",
-        default: "Translate the following text to {targetLang}. Only output the translation, nothing else."
+    let baseURLKey: Defaults.Key<String>
+    let modelKey: Defaults.Key<String>
+    let enabledModelsKey: Defaults.Key<Set<String>>
+    let systemPromptKey: Defaults.Key<String>
+    private let defaultBaseURL: String
+    private let downloadURL: String
+
+    init(
+        id: String = "lmstudio",
+        displayName: String = "LM Studio",
+        iconAssetName: String? = "LMStudio",
+        defaultBaseURL: String = "http://localhost:1234/v1",
+        downloadURL: String = "https://lmstudio.ai"
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.iconAssetName = iconAssetName
+        self.defaultBaseURL = defaultBaseURL
+        self.downloadURL = downloadURL
+        self.baseURLKey = .init("provider_\(id)_baseURL", default: defaultBaseURL)
+        self.modelKey = .init("provider_\(id)_model", default: "")
+        self.enabledModelsKey = .init("provider_\(id)_enabledModels", default: [])
+        self.systemPromptKey = .init(
+            "provider_\(id)_systemPrompt",
+            default: "Translate the following text to {targetLang}. Only output the translation, nothing else."
+        )
+    }
+
+    /// Rapid-MLX, a local inference server for Apple Silicon (`rapid-mlx serve <model> --port 8000`).
+    static let rapidMLX = LMStudioProvider(
+        id: "rapidmlx",
+        displayName: "Rapid-MLX",
+        iconAssetName: nil,
+        defaultBaseURL: "http://localhost:8000/v1",
+        downloadURL: "https://github.com/raullenchai/Rapid-MLX"
     )
 
     var resolvedBaseURL: String {
@@ -80,7 +110,7 @@ struct LMStudioProvider: ParallelModelProvider {
                 } catch let error as URLError where error.code == .cannotConnectToHost || error.code == .timedOut {
                     continuation.finish(throwing: TranslationError.apiError(
                         statusCode: 0,
-                        message: String(localized: "LM Studio server not running at \(baseURL)")
+                        message: String(localized: "\(displayName) server not running at \(baseURL)")
                     ))
                 } catch {
                     continuation.finish(throwing: error)
@@ -94,11 +124,11 @@ struct LMStudioProvider: ParallelModelProvider {
     func makeSettingsView() -> AnyView {
         AnyView(LocalLLMSettingsView(
             config: LocalLLMSettingsConfig(
-                baseURLPlaceholder: "http://localhost:1234/v1",
+                baseURLPlaceholder: defaultBaseURL,
                 serverCheckPath: "/models",
-                providerName: "LM Studio",
-                downloadURL: "https://lmstudio.ai",
-                downloadLabel: "Download LM Studio"
+                providerName: displayName,
+                downloadURL: downloadURL,
+                downloadLabel: "Download \(displayName)"
             ),
             baseURLKey: baseURLKey,
             modelKey: modelKey,
@@ -108,7 +138,7 @@ struct LMStudioProvider: ParallelModelProvider {
         ))
     }
 
-    /// Fetch available models from LM Studio's OpenAI-compatible `/models` endpoint.
+    /// Fetch available models from the server's OpenAI-compatible `/models` endpoint.
     func fetchModels() async throws -> [String] {
         guard let url = URL(string: "\(resolvedBaseURL)/models") else {
             throw TranslationError.invalidURL
