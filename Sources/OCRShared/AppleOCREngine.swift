@@ -6,11 +6,12 @@ import os
 /// Accurate OCR hosted in MoePeek's long-lived process so Vision can reuse its initialized models.
 public enum AppleOCREngine: Sendable {
     fileprivate static let logger = Logger(subsystem: "com.nahida.MoePeek", category: "OCR")
-    private static let recognitionSlot = RecognitionSlot()
-    private static let recognizer = VisionTextRecognizer()
-    private static let hasWarmed = OSAllocatedUnfairLock(initialState: false)
-    private static let coldStartTimeout: TimeInterval = 60
-    private static let warmTimeout: TimeInterval = 20
+    private static let executor = OCRExecutor<VisionTextRecognizer>(
+        coldStartTimeout: 60,
+        warmTimeout: 20,
+        cancelledDrainGrace: 1.0,
+        makeBackend: { VisionTextRecognizer(prefersCPU: $0) }
+    )
 
     public enum RecognitionError: LocalizedError, Sendable {
         case timeout
@@ -36,47 +37,28 @@ public enum AppleOCREngine: Sendable {
         in image: CGImage,
         timeout: TimeInterval? = nil
     ) async throws -> String {
-        try Task.checkCancellation()
-        guard recognitionSlot.claim() else {
-            throw RecognitionError.alreadyInProgress
-        }
-        let lease = RecognitionLease(slot: recognitionSlot)
-        let effectiveTimeout = timeout ?? (hasWarmed.withLock { $0 } ? warmTimeout : coldStartTimeout)
-
-        let started = Date()
         logger.info("Starting Apple OCR (\(image.width)x\(image.height) px)")
-        let observations: [RecognizedLine]
+        let outcome: OCRExecutor<VisionTextRecognizer>.Outcome<[RecognizedLine]>
         do {
-            observations = try await Task<Never, Never>.withTimeout(seconds: effectiveTimeout) {
-                guard lease.markStarted() else { throw CancellationError() }
-                defer { lease.release() }
-                return try await performVisionOCR(on: image)
+            outcome = try await executor.run(timeout: timeout) { recognizer in
+                try await recognizer.recognize(image)
             }
-            try Task.checkCancellation()
-            hasWarmed.withLock { $0 = true }
-        } catch is TaskTimeoutError {
-            lease.releaseIfNotStarted()
-            logger.error("Apple OCR timed out after \(effectiveTimeout, privacy: .public) seconds")
+        } catch RecognitionError.timeout {
+            logger.error("Apple OCR timed out; retired stuck recognizer and switched to CPU fallback")
             throw RecognitionError.timeout
         } catch is CancellationError {
-            lease.releaseIfNotStarted()
             logger.info("Apple OCR was cancelled")
             throw CancellationError()
         } catch {
-            lease.releaseIfNotStarted()
-            logger.error("Apple OCR failed after \(Date().timeIntervalSince(started), privacy: .public) seconds: \(String(describing: error), privacy: .public)")
+            logger.error("Apple OCR failed: \(String(describing: error), privacy: .public)")
             throw error
         }
-        let text = observations
+        let text = outcome.value
             .map(\.text)
             .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             .joined(separator: "\n")
-        logger.info("Apple OCR finished in \(Date().timeIntervalSince(started), privacy: .public) seconds with \(observations.count, privacy: .public) observations")
+        logger.info("Apple OCR finished in \(outcome.elapsed, privacy: .public) seconds with \(outcome.value.count, privacy: .public) observations")
         return text
-    }
-
-    private static func performVisionOCR(on cgImage: CGImage) async throws -> [RecognizedLine] {
-        try await recognizer.recognize(cgImage)
     }
 }
 
@@ -84,12 +66,214 @@ private struct RecognizedLine: Sendable {
     let text: String
 }
 
+/// Serializes OCR recognition calls while allowing a timed-out or wedged cancelled
+/// backend to be retired safely onto its own queue without permanently blocking callers.
+final class OCRExecutor<Backend: AnyObject & Sendable>: @unchecked Sendable {
+    struct Outcome<Value: Sendable>: Sendable {
+        let value: Value
+        let elapsed: TimeInterval
+    }
+
+    private struct ActiveAttempt {
+        let id: UUID
+        let lease: RecognitionLease
+        let backend: Backend
+        var isCancelled: Bool
+    }
+
+    private struct Acquired {
+        let id: UUID
+        let backend: Backend
+        let lease: RecognitionLease
+        let effectiveTimeout: TimeInterval
+    }
+
+    private enum AcquireResult {
+        case acquired(Acquired)
+        case waitCancelled
+        case busy
+    }
+
+    private struct State {
+        var backend: Backend
+        var hasWarmed: Bool = false
+        var activeAttempt: ActiveAttempt?
+    }
+
+    private let slot = RecognitionSlot()
+    private let state: OSAllocatedUnfairLock<State>
+    private let makeBackend: @Sendable (Bool) -> Backend
+    private let coldStartTimeout: TimeInterval
+    private let warmTimeout: TimeInterval
+    private let cancelledDrainGrace: TimeInterval
+
+    init(
+        coldStartTimeout: TimeInterval = 60,
+        warmTimeout: TimeInterval = 20,
+        cancelledDrainGrace: TimeInterval = 1.0,
+        makeBackend: @escaping @Sendable (_ preferCPU: Bool) -> Backend
+    ) {
+        self.coldStartTimeout = coldStartTimeout
+        self.warmTimeout = warmTimeout
+        self.cancelledDrainGrace = cancelledDrainGrace
+        self.makeBackend = makeBackend
+        self.state = OSAllocatedUnfairLock(initialState: State(backend: makeBackend(false)))
+    }
+
+    func run<T: Sendable>(
+        timeout: TimeInterval? = nil,
+        operation: @escaping @Sendable (Backend) async throws -> T
+    ) async throws -> Outcome<T> {
+        try Task.checkCancellation()
+        let acquired = try await acquire(timeout: timeout)
+        let started = Date()
+        let lease = acquired.lease
+        let attemptID = acquired.id
+        let backend = acquired.backend
+
+        do {
+            let value = try await withTaskCancellationHandler {
+                try await Task<Never, Never>.withTimeout(seconds: acquired.effectiveTimeout) {
+                    guard lease.markStarted() else { throw CancellationError() }
+                    defer {
+                        self.completeAttempt(id: attemptID, lease: lease)
+                    }
+                    return try await operation(backend)
+                }
+            } onCancel: {
+                self.markCancelled(id: attemptID)
+            }
+            try Task.checkCancellation()
+            markWarmedIfCurrent(backend: backend)
+            return Outcome(value: value, elapsed: Date().timeIntervalSince(started))
+        } catch is TaskTimeoutError {
+            retireAndReleaseOnTimeout(id: attemptID, backend: backend, lease: lease)
+            throw AppleOCREngine.RecognitionError.timeout
+        } catch is CancellationError {
+            markCancelledAndReleaseIfNotStarted(id: attemptID, lease: lease)
+            throw CancellationError()
+        } catch {
+            releaseIfNotStarted(id: attemptID, lease: lease)
+            throw error
+        }
+    }
+
+    private func acquire(timeout: TimeInterval?) async throws -> Acquired {
+        let deadline = ContinuousClock.now + .seconds(max(0, cancelledDrainGrace))
+        while true {
+            try Task.checkCancellation()
+            let forceRetire = ContinuousClock.now >= deadline
+            switch tryAcquire(timeout: timeout, forceRetireCancelled: forceRetire) {
+            case .acquired(let acquired):
+                return acquired
+            case .busy:
+                throw AppleOCREngine.RecognitionError.alreadyInProgress
+            case .waitCancelled:
+                try await Task.sleep(for: .milliseconds(25))
+            }
+        }
+    }
+
+    private func tryAcquire(timeout: TimeInterval?, forceRetireCancelled: Bool) -> AcquireResult {
+        state.withLock { s in
+            if !slot.claim() {
+                guard let active = s.activeAttempt, active.isCancelled else {
+                    return .busy
+                }
+                guard forceRetireCancelled else {
+                    return .waitCancelled
+                }
+                AppleOCREngine.logger.warning("Previous cancelled Apple OCR did not unwind in time; retiring recognizer and switching to CPU fallback")
+                if s.backend === active.backend {
+                    s.backend = makeBackend(true)
+                    s.hasWarmed = false
+                }
+                active.lease.release()
+                s.activeAttempt = nil
+                guard slot.claim() else {
+                    return .busy
+                }
+            }
+            let id = UUID()
+            let lease = RecognitionLease(slot: slot)
+            let backend = s.backend
+            let effectiveTimeout = timeout ?? (s.hasWarmed ? warmTimeout : coldStartTimeout)
+            s.activeAttempt = ActiveAttempt(id: id, lease: lease, backend: backend, isCancelled: false)
+            return .acquired(Acquired(id: id, backend: backend, lease: lease, effectiveTimeout: effectiveTimeout))
+        }
+    }
+
+    private func markCancelled(id: UUID) {
+        state.withLock { s in
+            if s.activeAttempt?.id == id {
+                s.activeAttempt?.isCancelled = true
+            }
+        }
+    }
+
+    private func markCancelledAndReleaseIfNotStarted(id: UUID, lease: RecognitionLease) {
+        state.withLock { s in
+            lease.releaseIfNotStarted()
+            if s.activeAttempt?.id == id {
+                if slot.isCurrentlyClaimed {
+                    s.activeAttempt?.isCancelled = true
+                } else {
+                    s.activeAttempt = nil
+                }
+            }
+        }
+    }
+
+    private func releaseIfNotStarted(id: UUID, lease: RecognitionLease) {
+        state.withLock { s in
+            lease.releaseIfNotStarted()
+            if s.activeAttempt?.id == id, !slot.isCurrentlyClaimed {
+                s.activeAttempt = nil
+            }
+        }
+    }
+
+    private func completeAttempt(id: UUID, lease: RecognitionLease) {
+        state.withLock { s in
+            if s.activeAttempt?.id == id {
+                s.activeAttempt = nil
+            }
+            lease.release()
+        }
+    }
+
+    private func retireAndReleaseOnTimeout(id: UUID, backend: Backend, lease: RecognitionLease) {
+        state.withLock { s in
+            if s.backend === backend {
+                s.backend = makeBackend(true)
+                s.hasWarmed = false
+            }
+            if s.activeAttempt?.id == id {
+                s.activeAttempt = nil
+            }
+            lease.release()
+        }
+    }
+
+    private func markWarmedIfCurrent(backend: Backend) {
+        state.withLock { s in
+            if s.backend === backend {
+                s.hasWarmed = true
+            }
+        }
+    }
+}
+
 /// The queue owns the request and the processing session that keeps its models alive.
 final class VisionTextRecognizer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.nahida.MoePeek.OCR", qos: .userInitiated)
     private var handler = VNSequenceRequestHandler()
     private var request: VNRecognizeTextRequest?
-    private var prefersCPUAfterFailure = false
+    private var prefersCPUAfterFailure: Bool
+
+    init(prefersCPU: Bool = false) {
+        self.prefersCPUAfterFailure = prefersCPU
+    }
 
     fileprivate func recognize(_ image: CGImage) async throws -> [RecognizedLine] {
         try Task.checkCancellation()
@@ -278,6 +462,12 @@ enum VisionCPUFallback {
 final class RecognitionSlot: @unchecked Sendable {
     private let lock = NSLock()
     private var isClaimed = false
+
+    var isCurrentlyClaimed: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return isClaimed
+    }
 
     func claim() -> Bool {
         lock.lock()
