@@ -192,6 +192,7 @@ final class TranslationProviderRegistry {
             AnthropicProvider(),
             OllamaProvider(),
             LMStudioProvider(),
+            LMStudioProvider.rapidMLX,
         ]
 
         // System
