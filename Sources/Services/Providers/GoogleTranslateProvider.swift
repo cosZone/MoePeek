@@ -66,7 +66,18 @@ struct GoogleTranslateProvider: TranslationProvider {
             throw TranslationError.invalidResponse
         }
         guard httpResponse.statusCode == 200 else {
-            throw TranslationError.apiError(statusCode: httpResponse.statusCode, message: String(data: data, encoding: .utf8) ?? "")
+            throw Self.userFacingAPIError(
+                statusCode: httpResponse.statusCode,
+                data: data,
+                response: httpResponse
+            )
+        }
+        if Self.isHTMLChallengeResponse(data: data, response: httpResponse) {
+            throw Self.userFacingAPIError(
+                statusCode: httpResponse.statusCode,
+                data: data,
+                response: httpResponse
+            )
         }
 
         let json = try JSONDecoder().decode(GTXResponse.self, from: data)
@@ -76,6 +87,46 @@ struct GoogleTranslateProvider: TranslationProvider {
             throw TranslationError.emptyResult
         }
         return translated
+    }
+
+    // MARK: - Error Helpers
+
+    static func userFacingAPIError(
+        statusCode: Int,
+        data: Data,
+        response: HTTPURLResponse
+    ) -> TranslationError {
+        let message: String
+        switch statusCode {
+        case 401, 403:
+            message = String(
+                localized: "Google Translate denied the request. Check the service configuration or try later."
+            )
+        case 429:
+            message = String(localized: "Google Translate is temporarily rate-limited. Try again later.")
+        case 400:
+            message = String(localized: "Google Translate rejected the request.")
+        case 500...599:
+            message = String(localized: "Google Translate is temporarily unavailable. Try again later.")
+        default:
+            message = Self.isHTMLChallengeResponse(data: data, response: response)
+                ? String(localized: "Google Translate returned a verification page. Try again later.")
+                : String(localized: "Google Translate request failed.")
+        }
+        return .apiError(statusCode: statusCode, message: message)
+    }
+
+    static func isHTMLChallengeResponse(
+        data: Data,
+        response: HTTPURLResponse
+    ) -> Bool {
+        if response.value(forHTTPHeaderField: "Content-Type")?.localizedCaseInsensitiveContains("text/html") == true {
+            return true
+        }
+        let prefix = String(decoding: data.prefix(128), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        return prefix.hasPrefix("<!doctype html") || prefix.hasPrefix("<html")
     }
 
     @MainActor
