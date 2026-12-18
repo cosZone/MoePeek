@@ -65,6 +65,7 @@ final class TranslationCoordinator {
     /// Invalidates capture actions that are still awaiting a result when a newer session starts.
     private var actionToken = 0
     private var activeTasks: [String: Task<Void, Never>] = [:]
+    private var activeOCRTask: Task<String, Error>?
     private var copyFeedbackTask: Task<Void, Never>?
 
     init(
@@ -152,7 +153,7 @@ final class TranslationCoordinator {
         }
 
         do {
-            let text = try await captureOCR()
+            let text = try await runOCR()
             guard !Task.isCancelled, requestToken == actionToken else {
                 return .preserve
             }
@@ -191,7 +192,7 @@ final class TranslationCoordinator {
         }
 
         do {
-            let text = try await captureOCR()
+            let text = try await runOCR()
             guard !Task.isCancelled, requestToken == actionToken else {
                 return .cancelled
             }
@@ -402,12 +403,32 @@ final class TranslationCoordinator {
 
     // MARK: - Private
 
+    private func runOCR() async throws -> String {
+        let capture = captureOCR
+        let task = Task.detached(priority: .userInitiated) {
+            try await capture()
+        }
+        activeOCRTask = task
+        defer {
+            if activeOCRTask == task {
+                activeOCRTask = nil
+            }
+        }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
     private func beginAction() -> Int {
-        actionToken &+= 1
+        invalidatePendingAction()
         return actionToken
     }
 
     private func invalidatePendingAction() {
+        activeOCRTask?.cancel()
+        activeOCRTask = nil
         actionToken &+= 1
     }
 

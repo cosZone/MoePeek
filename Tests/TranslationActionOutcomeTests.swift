@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import os
 import SwiftUI
 import Testing
 @testable import MoePeek
@@ -471,6 +472,55 @@ import Testing
 
         #expect(outcome == .present)
         #expect(coordinator.sourceText == "background recognized text")
+    }
+
+    @Test func startingSecondOCRCancelsPreviousInFlightOCR() async throws {
+        let firstStarted = AsyncStream<Void>.makeStream()
+        let firstCancelled = AsyncStream<Void>.makeStream()
+        let attemptCount = OSAllocatedUnfairLock(initialState: 0)
+
+        let coordinator = makeCoordinator(captureOCR: {
+            let attempt = attemptCount.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            if attempt == 1 {
+                let continuationBox = OSAllocatedUnfairLock<CheckedContinuation<String, Error>?>(initialState: nil)
+                let cancelledFlag = OSAllocatedUnfairLock(initialState: false)
+                return try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { continuation in
+                        let alreadyCancelled = cancelledFlag.withLock { $0 }
+                        if alreadyCancelled {
+                            continuation.resume(throwing: CancellationError())
+                        } else {
+                            continuationBox.withLock { $0 = continuation }
+                        }
+                        firstStarted.continuation.yield(())
+                        firstStarted.continuation.finish()
+                    }
+                } onCancel: {
+                    cancelledFlag.withLock { $0 = true }
+                    let continuation = continuationBox.withLock { c -> CheckedContinuation<String, Error>? in
+                        defer { c = nil }
+                        return c
+                    }
+                    continuation?.resume(throwing: CancellationError())
+                    firstCancelled.continuation.yield(())
+                    firstCancelled.continuation.finish()
+                }
+            }
+            return "second ocr result"
+        })
+
+        let firstTask = Task { await coordinator.ocrAndTranslate() }
+        for await _ in firstStarted.stream { break }
+
+        let secondOutcome = await coordinator.ocrAndTranslate()
+        for await _ in firstCancelled.stream { break }
+
+        #expect(secondOutcome == .present)
+        #expect(coordinator.sourceText == "second ocr result")
+        #expect(await firstTask.value == .preserve)
     }
 }
 
