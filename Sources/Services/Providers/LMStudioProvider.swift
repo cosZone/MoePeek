@@ -128,7 +128,7 @@ struct LMStudioProvider: ParallelModelProvider {
                 serverCheckPath: "/models",
                 providerName: displayName,
                 downloadURL: downloadURL,
-                downloadLabel: "Download \(displayName)"
+                downloadLabel: String(localized: "Download \(displayName)")
             ),
             baseURLKey: baseURLKey,
             modelKey: modelKey,

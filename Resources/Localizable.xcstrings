@@ -1668,6 +1668,26 @@
         }
       }
     },
+    "%@ server not running at %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ 服务器未在 %2$@ 运行"
+          }
+        }
+      }
+    },
+    "Download %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下载 %@"
+          }
+        }
+      }
+    },
     "Download Ollama" : {
       "extractionState" : "stale",
       "localizations" : {
