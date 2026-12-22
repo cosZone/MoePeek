@@ -150,13 +150,15 @@ enum TriggerActivationMode: String, CaseIterable, Defaults.Serializable {
 
 // MARK: - Settings Tab
 
-enum SettingsTab: String, Defaults.Serializable {
+enum SettingsTab: String, CaseIterable, Identifiable, Defaults.Serializable {
     case general
-    case excludedApps
+    case shortcuts
     case services
-    case providerOrder
     case audio
+    case excludedApps
     case about
+
+    var id: String { rawValue }
 }
 
 // MARK: - Keyboard Shortcuts
