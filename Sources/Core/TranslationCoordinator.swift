@@ -1,10 +1,12 @@
 import AppKit
 import Defaults
+import os
 
 /// Central coordinator that orchestrates: text grabbing → language detection → multi-provider translation.
 @MainActor
 @Observable
 final class TranslationCoordinator {
+    private static let log = Logger(subsystem: "com.nahida.MoePeek", category: "TranslationCoordinator")
     /// Tells an action entry point whether it should present a new popup.
     enum ActionOutcome: Sendable, Equatable {
         case present
@@ -117,11 +119,16 @@ final class TranslationCoordinator {
             return .present
         }
 
-        guard let document = await grabSelection(),
-              !document.markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !Task.isCancelled,
-              requestToken == actionToken
-        else {
+        guard let document = await grabSelection() else {
+            Self.log.debug("translateSelection preserved state: grabSelection returned nil")
+            return .preserve
+        }
+        guard !document.markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            Self.log.debug("translateSelection preserved state: grabbed selection was blank")
+            return .preserve
+        }
+        guard !Task.isCancelled, requestToken == actionToken else {
+            Self.log.debug("translateSelection preserved state: action cancelled or superseded")
             return .preserve
         }
 

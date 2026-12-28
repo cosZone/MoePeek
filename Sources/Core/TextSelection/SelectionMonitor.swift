@@ -137,7 +137,7 @@ final class SelectionMonitor {
             }
 
             // Tier 3: Clipboard — simulate ⌘C, read pasteboard, restore
-            _ = self.deliver(await ClipboardGrabber.grabViaClipboard(), at: point)
+            _ = self.deliver(await ClipboardGrabber.grabViaClipboard(skipIfScreenshotOverlay: true), at: point)
         }
     }
 
