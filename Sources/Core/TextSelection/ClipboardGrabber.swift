@@ -1,8 +1,10 @@
 import AppKit
+import Carbon.HIToolbox
 import Defaults
 import os
 
 enum ClipboardGrabber {
+    private static let log = Logger(subsystem: "com.nahida.MoePeek", category: "ClipboardGrabber")
     @MainActor private static let accessGate = ClipboardAccessGate()
 
     /// Tag applied to synthetic CGEvents so the keyboard monitor can distinguish
@@ -10,16 +12,22 @@ enum ClipboardGrabber {
     private static let syntheticEventTag: Int64 = 0x4D6F6550 // "MoeP"
 
     /// Grab selected text by simulating ⌘+C and reading the clipboard.
-    @MainActor static func grabViaClipboard() async -> String? {
-        await grab { pasteboard in
+    /// - Parameter skipIfScreenshotOverlay: When `true` (used by automatic mouse-drag detection),
+    ///   skips synthesizing `⌘C` while a screenshot capture overlay covers a display. Explicit
+    ///   user-triggered shortcuts pass `false` so a lingering overlay cannot block translation.
+    @MainActor static func grabViaClipboard(skipIfScreenshotOverlay: Bool = false) async -> String? {
+        await grab(skipIfScreenshotOverlay: skipIfScreenshotOverlay) { pasteboard in
             pasteboard.string(forType: .string).flatMap { $0.isEmpty ? nil : $0 }
         }
     }
 
     /// Like `grabViaClipboard`, but keeps formatting and embedded images when the source app
     /// provides them. Falls back to the plain string, so nil means the copy produced nothing.
-    @MainActor static func grabRichViaClipboard() async -> RichSourceDocument? {
-        guard let payload = await grab(RichTextImporter.payload(from:)) else { return nil }
+    @MainActor static func grabRichViaClipboard(skipIfScreenshotOverlay: Bool = false) async -> RichSourceDocument? {
+        guard let payload = await grab(
+            skipIfScreenshotOverlay: skipIfScreenshotOverlay,
+            RichTextImporter.payload(from:)
+        ) else { return nil }
         return await RichTextImporter.document(from: payload)
     }
 
@@ -43,14 +51,22 @@ enum ClipboardGrabber {
     /// Simulates ⌘+C, hands the updated pasteboard to `read`, then restores the previous
     /// clipboard content unless an external modification (real user ⌘+C) was detected.
     @MainActor private static func grab<Value: Sendable>(
+        skipIfScreenshotOverlay: Bool,
         _ read: @MainActor (NSPasteboard) -> Value?
     ) async -> Value? {
-        guard await accessGate.acquire() else { return nil }
+        guard await accessGate.acquire() else {
+            log.debug("access gate acquire cancelled")
+            return nil
+        }
         defer { accessGate.release() }
 
-        // Skip synthesizing ⌘C while a screenshot tool's capture overlay is on screen —
-        // it would swallow the keypress as its own shortcut and abort the capture. See issue #67.
-        guard !ScreenshotOverlayDetector.isCapturingScreenshot() else { return nil }
+        // Skip synthesizing ⌘C during automatic mouse-drag detection while a screenshot tool's
+        // capture overlay is on screen — it would swallow the keypress as its own shortcut and
+        // abort the capture. See issue #67.
+        if skipIfScreenshotOverlay, ScreenshotOverlayDetector.isCapturingScreenshot() {
+            log.debug("skipped simulated Cmd+C: screenshot overlay active")
+            return nil
+        }
 
         let pasteboard = NSPasteboard.general
         let previousCount = pasteboard.changeCount
@@ -76,13 +92,19 @@ enum ClipboardGrabber {
         }
         defer { if let keyMonitor { NSEvent.removeMonitor(keyMonitor) } }
 
-        guard !Task.isCancelled else { return nil }
-        simulateCopy()
+        guard !Task.isCancelled else {
+            log.debug("cancelled before simulated Cmd+C")
+            return nil
+        }
+        guard simulateCopy() else {
+            return nil
+        }
 
         // Once ⌘C has been emitted, cancellation must not abandon its delayed pasteboard write.
         // Complete the bounded wait and restoration flow, then suppress the returned value.
         let timeoutMs = Defaults[.clipboardTimeout]
-        let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
+        let startTime = Date()
+        let deadline = startTime.addingTimeInterval(Double(timeoutMs) / 1000.0)
         let didChange = await waitForPasteboardChange(
             previousCount: previousCount,
             deadline: deadline,
@@ -92,9 +114,15 @@ enum ClipboardGrabber {
 
         // If changeCount didn't change, ⌘C copied nothing — don't return stale clipboard content
         guard didChange else {
+            let frontBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?"
+            let secureInput = IsSecureEventInputEnabled()
+            log.debug(
+                "pasteboard changeCount unchanged after \(timeoutMs, privacy: .public)ms (count: \(previousCount, privacy: .public), frontApp: \(frontBundleID, privacy: .public), secureInput: \(secureInput, privacy: .public))"
+            )
             return nil
         }
 
+        let elapsedMs = Int(Date().timeIntervalSince(startTime) * 1000)
         let postCopyCount = pasteboard.changeCount
 
         // Detect file URLs (e.g. Finder items) — only match file:// URLs,
@@ -105,6 +133,13 @@ enum ClipboardGrabber {
         )
 
         let value = (isFileSelection || Task.isCancelled) ? nil : read(pasteboard)
+
+        if isFileSelection {
+            log.debug("skipped file URL selection on pasteboard")
+        } else if value == nil, !Task.isCancelled {
+            let types = pasteboard.types?.map(\.rawValue).joined(separator: ",") ?? "none"
+            log.debug("pasteboard changed but reader returned nil (types: \(types, privacy: .public))")
+        }
 
         // 30ms grace period: if the user's real ⌘+C arrives slightly after our polling
         // finishes, the changeCount will bump again.
@@ -128,7 +163,14 @@ enum ClipboardGrabber {
         }
         // Otherwise skip restore — preserve the user's clipboard content
 
-        return Task.isCancelled ? nil : value
+        if Task.isCancelled {
+            log.debug("cancelled during clipboard grab (restored: \(!externalModification, privacy: .public))")
+            return nil
+        }
+        if value != nil {
+            log.debug("clipboard grab succeeded (elapsedMs: \(elapsedMs, privacy: .public), restored: \(!externalModification, privacy: .public))")
+        }
+        return value
     }
 
     @MainActor
@@ -150,18 +192,27 @@ enum ClipboardGrabber {
         }.value
     }
 
-    private static func simulateCopy() {
+    @discardableResult
+    private static func simulateCopy() -> Bool {
         let source = CGEventSource(stateID: .combinedSessionState)
-
         let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 0x08, keyDown: true) // 'c'
-        keyDown?.flags = .maskCommand
-        keyDown?.setIntegerValueField(.eventSourceUserData, value: syntheticEventTag)
-        keyDown?.post(tap: .cgSessionEventTap)
-
         let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 0x08, keyDown: false)
-        keyUp?.flags = .maskCommand
-        keyUp?.setIntegerValueField(.eventSourceUserData, value: syntheticEventTag)
-        keyUp?.post(tap: .cgSessionEventTap)
+
+        guard let keyDown, let keyUp else {
+            log.error(
+                "failed to create synthetic Cmd+C CGEvent (sourceAvailable: \(source != nil, privacy: .public), keyDown: \(keyDown != nil, privacy: .public), keyUp: \(keyUp != nil, privacy: .public))"
+            )
+            return false
+        }
+
+        keyDown.flags = .maskCommand
+        keyDown.setIntegerValueField(.eventSourceUserData, value: syntheticEventTag)
+        keyDown.post(tap: .cgSessionEventTap)
+
+        keyUp.flags = .maskCommand
+        keyUp.setIntegerValueField(.eventSourceUserData, value: syntheticEventTag)
+        keyUp.post(tap: .cgSessionEventTap)
+        return true
     }
 }
 
