@@ -47,6 +47,7 @@
 | | | Ollama (local) | |
 | | | LM Studio (local) | |
 | | | Rapid-MLX (local) | |
+| | | Trace Engine (your own computers) | |
 
 **And More**
 

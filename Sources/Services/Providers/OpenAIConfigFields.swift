@@ -65,6 +65,12 @@ struct OpenAIConfigFields: View {
             apiConfigurationSection
         } else {
             Form {
+                if provider.supportsTraceConnect {
+                    Section {
+                        TraceEngineConnectView(onConnect: applyTraceConnection)
+                    }
+                }
+
                 Section("API Configuration") {
                     apiConfigurationSection
                 }
@@ -95,8 +101,33 @@ struct OpenAIConfigFields: View {
                         .font(.caption)
                     }
                 }
+
+                if provider.supportsTraceConnect, let url = URL(string: TraceEngineConnector.downloadURL) {
+                    Section {
+                        Link(destination: url) {
+                            Label("Download \(provider.displayName)", systemImage: "arrow.up.right.square")
+                        }
+                        .font(.caption)
+                    }
+                }
             }
             .formStyle(.grouped)
+        }
+    }
+
+    // MARK: - Actions
+
+    private func applyTraceConnection(_ connection: TraceEngineConnector.Connection) {
+        Defaults[provider.baseURLKey] = connection.baseURL
+        Defaults[provider.apiKeyKey] = connection.apiKey
+        baseURLText = connection.baseURL
+        apiKeyText = connection.apiKey
+        Task {
+            await connectionManager.fetchModels(
+                baseURL: connection.baseURL,
+                apiKey: connection.apiKey,
+                extraHeaders: provider.extraHeaders
+            )
         }
     }
 

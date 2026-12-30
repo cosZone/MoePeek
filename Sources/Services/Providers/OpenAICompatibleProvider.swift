@@ -25,6 +25,8 @@ struct OpenAICompatibleProvider: ParallelModelProvider {
     let systemPromptKey: Defaults.Key<String>
     let apiKeyKey: Defaults.Key<String>
     let guideURL: String?
+    /// Shows the Connect Trace button, which fills in the base URL and API key.
+    let supportsTraceConnect: Bool
 
     /// All UserDefaults suffixes used by this provider type.
     private static let defaultsSuffixes = ["baseURL", "apiKey", "model", "enabledModels", "systemPrompt"]
@@ -47,7 +49,8 @@ struct OpenAICompatibleProvider: ParallelModelProvider {
         defaultModel: String,
         guideURL: String? = nil,
         isCustom: Bool = false,
-        extraHeaders: [String: String]? = nil
+        extraHeaders: [String: String]? = nil,
+        supportsTraceConnect: Bool = false
     ) {
         self.id = id
         self.displayName = displayName
@@ -64,7 +67,19 @@ struct OpenAICompatibleProvider: ParallelModelProvider {
         )
         self.apiKeyKey = .init("provider_\(id)_apiKey", default: "")
         self.guideURL = guideURL
+        self.supportsTraceConnect = supportsTraceConnect
     }
+
+    /// Trace Engine, which runs models on the computers you own. The `default` model is the one chosen in Trace Engine.
+    static let traceEngine = OpenAICompatibleProvider(
+        id: "traceengine",
+        displayName: "Trace Engine",
+        iconSystemName: "cpu",
+        iconAssetName: "TraceEngine",
+        defaultBaseURL: "http://127.0.0.1:47631/v1",
+        defaultModel: "default",
+        supportsTraceConnect: true
+    )
 
     init(definition: CustomProviderDefinition) {
         self.init(
