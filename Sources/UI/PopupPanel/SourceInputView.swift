@@ -22,6 +22,8 @@ struct SourceInputView: View {
     // translation shows the panel without focus); dim the hints when they wouldn't work.
     @State private var isWindowKey = false
     @State private var swapShortcut = SwapLanguagesShortcut.current
+    @State private var footerHeight: CGFloat = 0
+    @State private var lastEditorHeight: CGFloat?
 
     /// Plain selections keep the editor; the read-only rich view only appears for rich captures.
     private var offersRichView: Bool {
@@ -56,6 +58,7 @@ struct SourceInputView: View {
                         isWindowKey = isKey
                     },
                     onContentHeightChange: { editorHeight in
+                        lastEditorHeight = editorHeight
                         onContentHeightChange?(sourceInputHeight(forEditorHeight: editorHeight))
                     }
                 )
@@ -113,6 +116,15 @@ struct SourceInputView: View {
                     .allowsTightening(true)
                     .opacity(isWindowKey ? 1 : 0.4)
             }
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.height
+            } action: { newHeight in
+                guard abs(newHeight - footerHeight) > 0.5 else { return }
+                footerHeight = newHeight
+                if let lastEditorHeight {
+                    onContentHeightChange?(sourceInputHeight(forEditorHeight: lastEditorHeight))
+                }
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: SwapLanguagesShortcut.didChangeNotification)) { _ in
             swapShortcut = SwapLanguagesShortcut.current
@@ -127,10 +139,14 @@ struct SourceInputView: View {
         return base + String(localized: " · \(swap.description) Swap")
     }
 
-    private func sourceInputHeight(forEditorHeight editorHeight: CGFloat) -> CGFloat {
+    private var fallbackFooterHeight: CGFloat {
         let hintSize = max(CGFloat(fontSize - 4), 8)
-        let hintHeight = NSFont.popup(name: fontName, size: hintSize).lineHeight
-        return ceil(editorHeight + hintHeight + 8)
+        return NSFont.popup(name: fontName, size: hintSize).lineHeight + 4
+    }
+
+    private func sourceInputHeight(forEditorHeight editorHeight: CGFloat) -> CGFloat {
+        let chromeHeight = max(footerHeight + 2, fallbackFooterHeight) + 4
+        return ceil(editorHeight + chromeHeight)
     }
 }
 
@@ -153,10 +169,11 @@ private struct SourceTextEditor: NSViewRepresentable {
         Coordinator(text: $text)
     }
 
-    func makeNSView(context: Context) -> NSScrollView {
+    func makeNSView(context: Context) -> SourceScrollView {
         let coordinator = context.coordinator
-        let scrollView = NSScrollView()
+        let scrollView = SourceScrollView()
         scrollView.borderType = .noBorder
+        scrollView.scrollerStyle = .overlay
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
@@ -195,12 +212,17 @@ private struct SourceTextEditor: NSViewRepresentable {
         )
         textView.textContainer?.widthTracksTextView = true
         textView.textContainer?.lineFragmentPadding = 0
+        scrollView.documentView = textView
         textView.applyDisplayAttributes(font: resolvedFont, writingDirection: writingDirection)
         textView.setExternalText(text)
-
-        scrollView.documentView = textView
         coordinator.textView = textView
         coordinator.onContentHeightChange = onContentHeightChange
+        scrollView.onContentSizeChange = { [weak coordinator, weak textView] size in
+            guard let coordinator, let textView else { return }
+            if textView.updateLayoutIfNeeded(for: size) {
+                coordinator.reportContentHeight()
+            }
+        }
 
         // First-responder is established by `SubmitAwareTextView.viewDidMoveToWindow`
         // (event-driven, no polling). Initial content height is reported here as soon
@@ -212,15 +234,19 @@ private struct SourceTextEditor: NSViewRepresentable {
         return scrollView
     }
 
-    func updateNSView(_ nsView: NSScrollView, context: Context) {
+    func updateNSView(_ nsView: SourceScrollView, context: Context) {
         guard let textView = context.coordinator.textView else { return }
 
         let coordinator = context.coordinator
         coordinator.onContentHeightChange = onContentHeightChange
-        textView.applyDisplayAttributes(font: resolvedFont, writingDirection: writingDirection)
-        textView.updateLayout(for: nsView.contentSize)
+        let attributesChanged = textView.applyDisplayAttributesIfNeeded(
+            font: resolvedFont,
+            writingDirection: writingDirection
+        )
+        let layoutChanged = textView.updateLayoutIfNeeded(for: nsView.contentSize)
+        let textChanged = textView.string != text
 
-        if textView.string != text {
+        if textChanged {
             textView.setExternalText(text)
         }
 
@@ -229,7 +255,9 @@ private struct SourceTextEditor: NSViewRepresentable {
         textView.onSwapLanguages = onSwapLanguages
         textView.onWindowKeyChange = onWindowKeyChange
 
-        coordinator.reportContentHeight()
+        if attributesChanged || layoutChanged || textChanged {
+            coordinator.reportContentHeight()
+        }
     }
 
     @MainActor
@@ -251,7 +279,7 @@ private struct SourceTextEditor: NSViewRepresentable {
         }
 
         func reportContentHeight() {
-            guard let textView else { return }
+            guard let textView, textView.bounds.width > 1 else { return }
             let height = textView.measuredContentHeight()
             guard lastReportedContentHeight.map({ abs($0 - height) > 0.5 }) ?? true else { return }
             lastReportedContentHeight = height
@@ -263,13 +291,60 @@ private struct SourceTextEditor: NSViewRepresentable {
     }
 }
 
+/// Keeps vertical scroller visibility in sync with actual text height rather than the
+/// text view's `minSize` padding, preventing legacy-scroller width/height oscillation
+/// when the auto-sizing input box shrinks.
+private final class SourceScrollView: NSScrollView {
+    var onContentSizeChange: ((NSSize) -> Void)?
+    private var isTiling = false
+    private var lastLayoutWidth: CGFloat?
+
+    override func tile() {
+        guard !isTiling else { return }
+        isTiling = true
+        defer { isTiling = false }
+
+        let textView = documentView as? SubmitAwareTextView
+        if let textView, textView.bounds.width > 1 {
+            let contentHeight = textView.measuredContentHeight()
+            textView.minSize = NSSize(width: 0, height: 0)
+            if abs(textView.frame.height - contentHeight) > 0.5 {
+                textView.frame.size.height = contentHeight
+            }
+        }
+
+        super.tile()
+
+        if let textView {
+            let targetMinHeight = contentSize.height
+            textView.minSize = NSSize(width: 0, height: targetMinHeight)
+            if textView.frame.height < targetMinHeight {
+                textView.frame.size.height = targetMinHeight
+            }
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        let size = contentSize
+        guard size.width > 1 else { return }
+        if lastLayoutWidth.map({ abs($0 - size.width) > 0.5 }) ?? true {
+            lastLayoutWidth = size.width
+            onContentSizeChange?(size)
+        }
+    }
+}
+
 private final class SubmitAwareTextView: NSTextView {
     var onSubmit: (() -> Void)?
     var onCopyAndClose: (() -> Void)?
     var onSwapLanguages: (() -> Void)?
     var onWindowKeyChange: ((Bool) -> Void)?
     private var displayFont: NSFont = .systemFont(ofSize: NSFont.systemFontSize)
+    private var displayWritingDirection: NSWritingDirection = .natural
     private var displayParagraphStyle: NSParagraphStyle = .default
+    private var hasAppliedDisplayAttributes = false
+    private var lastLayoutContentSize: NSSize?
 
     /// Right-to-left source languages get an explicit RTL base direction (right-aligned);
     /// everything else keeps natural, per-paragraph direction.
@@ -280,9 +355,26 @@ private final class SubmitAwareTextView: NSTextView {
         return style
     }
 
+    @discardableResult
+    func applyDisplayAttributesIfNeeded(
+        font: NSFont,
+        writingDirection: NSWritingDirection
+    ) -> Bool {
+        guard !hasAppliedDisplayAttributes
+            || displayFont != font
+            || displayWritingDirection != writingDirection
+        else {
+            return false
+        }
+        applyDisplayAttributes(font: font, writingDirection: writingDirection)
+        return true
+    }
+
     func applyDisplayAttributes(font: NSFont, writingDirection: NSWritingDirection? = nil) {
         displayFont = font
+        hasAppliedDisplayAttributes = true
         if let writingDirection {
+            displayWritingDirection = writingDirection
             displayParagraphStyle = Self.paragraphStyle(for: writingDirection)
         }
         self.font = displayFont
@@ -303,9 +395,21 @@ private final class SubmitAwareTextView: NSTextView {
         applyDisplayAttributesToTextStorage()
         setSelectedRange(NSRange(location: (newValue as NSString).length, length: 0))
         refreshDisplay()
+        scrollToTop()
     }
 
-    func updateLayout(for contentSize: NSSize) {
+    @discardableResult
+    func updateLayoutIfNeeded(for contentSize: NSSize) -> Bool {
+        guard contentSize.width > 1 else { return false }
+        if let lastLayoutContentSize,
+           abs(lastLayoutContentSize.width - contentSize.width) <= 0.5,
+           abs(lastLayoutContentSize.height - contentSize.height) <= 0.5
+        {
+            return false
+        }
+        lastLayoutContentSize = contentSize
+
+        let savedOrigin = enclosingScrollView?.contentView.bounds.origin
         minSize = NSSize(width: 0, height: contentSize.height)
         if let textContainer {
             textContainer.containerSize = NSSize(
@@ -316,6 +420,28 @@ private final class SubmitAwareTextView: NSTextView {
         }
         frame.size.width = contentSize.width
         refreshDisplay()
+        if let savedOrigin {
+            restoreScrollOrigin(savedOrigin)
+        }
+        return true
+    }
+
+    private func scrollToTop() {
+        guard let scrollView = enclosingScrollView else { return }
+        let clipView = scrollView.contentView
+        guard clipView.bounds.origin != .zero else { return }
+        clipView.scroll(to: .zero)
+        scrollView.reflectScrolledClipView(clipView)
+    }
+
+    private func restoreScrollOrigin(_ origin: NSPoint) {
+        guard let scrollView = enclosingScrollView else { return }
+        let clipView = scrollView.contentView
+        let maxY = max(0, bounds.height - clipView.bounds.height)
+        let clampedOrigin = NSPoint(x: 0, y: min(max(0, origin.y), maxY))
+        guard clipView.bounds.origin != clampedOrigin else { return }
+        clipView.scroll(to: clampedOrigin)
+        scrollView.reflectScrolledClipView(clipView)
     }
 
     override func viewDidChangeEffectiveAppearance() {
