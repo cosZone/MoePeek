@@ -48,6 +48,7 @@
 | | | Ollama（本地） | |
 | | | LM Studio（本地） | |
 | | | Rapid-MLX（本地） | |
+| | | Trace Engine（自己的电脑） | |
 
 **更多特性**
 

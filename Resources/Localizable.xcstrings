@@ -1812,6 +1812,166 @@
         }
       }
     },
+    "Connect Trace" : {
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "חיבור ל־Trace"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连接 Trace"
+          }
+        }
+      }
+    },
+    "Trace Engine asks you to approve MoePeek, then the address and key are filled in." : {
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "לאחר אישור MoePeek ב־Trace Engine, הכתובת והמפתח ימולאו אוטומטית."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 Trace Engine 中批准 MoePeek 后，地址和密钥会自动填入。"
+          }
+        }
+      }
+    },
+    "Looking for Trace Engine…" : {
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "מחפש את Trace Engine…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在查找 Trace Engine…"
+          }
+        }
+      }
+    },
+    "Check that Trace Engine shows this code, then approve MoePeek there." : {
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ודאו שאותו קוד מוצג ב־Trace Engine, ואז אשרו שם את MoePeek."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请确认 Trace Engine 显示相同的代码，然后在其中批准 MoePeek。"
+          }
+        }
+      }
+    },
+    "Connected to Trace Engine" : {
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "מחובר ל־Trace Engine"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已连接到 Trace Engine"
+          }
+        }
+      }
+    },
+    "Trace Engine did not accept the request." : {
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trace Engine לא קיבל את הבקשה."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trace Engine 未接受该请求。"
+          }
+        }
+      }
+    },
+    "The request was denied in Trace Engine." : {
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "הבקשה נדחתה ב־Trace Engine."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该请求在 Trace Engine 中被拒绝。"
+          }
+        }
+      }
+    },
+    "The request was not approved in time. Try again." : {
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "הבקשה לא אושרה בזמן. נסו שוב."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请求未及时获得批准，请重试。"
+          }
+        }
+      }
+    },
+    "Trace Engine is not running. Install it or open it, then try again." : {
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trace Engine אינו פועל. התקינו או פתחו אותו ונסו שוב."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trace Engine 未运行。请安装或打开它，然后重试。"
+          }
+        }
+      }
+    },
+    "Could not reach Trace Engine. Check that it is running." : {
+      "localizations" : {
+        "he" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "לא ניתן להתחבר ל־Trace Engine. ודאו שהוא פועל."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法连接到 Trace Engine，请确认它正在运行。"
+          }
+        }
+      }
+    },
     "%@ server not running at %@" : {
       "localizations" : {
         "zh-Hans" : {

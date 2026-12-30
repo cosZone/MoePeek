@@ -193,6 +193,7 @@ final class TranslationProviderRegistry {
             OllamaProvider(),
             LMStudioProvider(),
             LMStudioProvider.rapidMLX,
+            OpenAICompatibleProvider.traceEngine,
         ]
 
         // System
